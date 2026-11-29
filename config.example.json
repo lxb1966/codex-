@@ -1,0 +1,26 @@
+{
+  "provider": "auto",
+
+  "baseUrl": "https://your-relay.example.com",
+
+  "apiKey": "sk-xxxxxxxxxxxxxxxxxxxxxxxx",
+
+  "accessToken": "env:CODEX_BALANCE_ACCESS_TOKEN",
+
+  "timeoutMs": 15000,
+
+  "custom": {
+    "method": "GET",
+    "path": "/api/balance",
+    "headers": {
+      "Authorization": "Bearer {{accessToken}}"
+    },
+    "fields": {
+      "remaining": "data.balance",
+      "used": "data.used",
+      "total": "data.total",
+      "currency": "data.currency"
+    },
+    "scale": 1
+  }
+}

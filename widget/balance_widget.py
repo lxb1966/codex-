@@ -1,0 +1,145 @@
+import base64, ctypes, ctypes.wintypes as wintypes, json, os, queue, threading, time, tkinter as tk
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = ROOT / 'config'
+SESSION = CONFIG / 'session.dpapi.json'
+CACHE = CONFIG / 'balance-cache.json'
+HOST, PORT, INTERVAL = '127.0.0.1', 17321, 30
+
+class BLOB(ctypes.Structure):
+    _fields_ = [('cbData', wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_byte))]
+crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
+user32 = ctypes.windll.user32
+
+def hide_taskbar_icon(root):
+    root.update_idletasks()
+    hwnd = root.winfo_id()
+    GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME = -20, 0x80, 0x40000, 0x1
+    get_style = user32.GetWindowLongPtrW
+    set_style = user32.SetWindowLongPtrW
+    style = get_style(hwnd, GWL_EXSTYLE)
+    set_style(hwnd, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME) & ~WS_EX_APPWINDOW)
+    WM_SETICON, ICON_SMALL, ICON_BIG = 0x0080, 0, 1
+    user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, 0)
+    user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, 0)
+    user32.ShowWindow(hwnd, 0)
+    user32.ShowWindow(hwnd, 5)
+
+def protect(value):
+    raw = value.encode(); buf = ctypes.create_string_buffer(raw)
+    inp, out = BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte))), BLOB()
+    if not crypt32.CryptProtectData(ctypes.byref(inp), None, None, None, None, 0, ctypes.byref(out)): raise OSError('DPAPI protect failed')
+    try: return base64.b64encode(ctypes.string_at(out.pbData, out.cbData)).decode()
+    finally: kernel32.LocalFree(out.pbData)
+
+def unprotect(value):
+    raw = base64.b64decode(value); buf = ctypes.create_string_buffer(raw)
+    inp, out = BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte))), BLOB()
+    if not crypt32.CryptUnprotectData(ctypes.byref(inp), None, None, None, None, 0, ctypes.byref(out)): raise OSError('DPAPI unprotect failed')
+    try: return ctypes.string_at(out.pbData, out.cbData).decode()
+    finally: kernel32.LocalFree(out.pbData)
+
+def tokens():
+    try:
+        x = json.loads(SESSION.read_text())
+        return unprotect(x['access']), unprotect(x['refresh'])
+    except Exception:
+        return os.getenv('CODEX_BALANCE_ACCESS_TOKEN', ''), os.getenv('CODEX_BALANCE_REFRESH_TOKEN', '')
+
+def save(access, refresh):
+    if not access or not refresh: return
+    CONFIG.mkdir(exist_ok=True); tmp = SESSION.with_suffix('.tmp')
+    tmp.write_text(json.dumps({'access': protect(access), 'refresh': protect(refresh)})); os.replace(tmp, SESSION)
+
+def api(path, method='GET', body=None, access=None):
+    base = os.getenv('CODEX_BALANCE_BASE_URL', 'https://apiclaude.cc').rstrip('/')
+    headers = {'Accept': 'application/json'}
+    if access: headers['Authorization'] = 'Bearer ' + access
+    data = None
+    if body is not None: headers['Content-Type'] = 'application/json'; data = json.dumps(body).encode()
+    try:
+        with urlopen(Request(base + path, headers=headers, method=method, data=data), timeout=15) as r: return json.loads(r.read())
+    except HTTPError as e: raise RuntimeError(e.read().decode(errors='replace'))
+
+def get_balance(access):
+    data = api('/api/v1/auth/me', access=access)
+    if data.get('code') != 0: raise RuntimeError(data.get('message', 'balance unavailable'))
+    value = data.get('data', {}).get('balance')
+    if not isinstance(value, (int, float)): raise RuntimeError('balance field missing')
+    return float(value)
+
+def refresh(refresh_token):
+    data = api('/api/v1/auth/refresh', 'POST', {'refresh_token': refresh_token, 'retry_id': str(time.time_ns())})
+    item = data.get('data', {})
+    if data.get('code') != 0 or not item.get('access_token') or not item.get('refresh_token'): raise RuntimeError('refresh failed')
+    return item['access_token'], item['refresh_token']
+
+class Handler(BaseHTTPRequestHandler):
+    def allowed(self):
+        origin = self.headers.get('Origin', '')
+        return origin.startswith('chrome-extension://')
+    def do_OPTIONS(self):
+        if not self.allowed(): self.send_error(403); return
+        self.send_response(204); self.send_header('Access-Control-Allow-Origin', self.headers.get('Origin')); self.send_header('Access-Control-Allow-Headers','Content-Type'); self.end_headers()
+    def do_POST(self):
+        if self.path != '/tokens': self.send_error(404); return
+        if not self.allowed(): self.send_error(403); return
+        try:
+            n = int(self.headers.get('Content-Length', 0)); x = json.loads(self.rfile.read(n)); save(x.get('access_token',''), x.get('refresh_token','')); self.send_response(204); self.send_header('Access-Control-Allow-Origin', self.headers.get('Origin')); self.end_headers()
+        except Exception: self.send_error(400)
+    def log_message(self, *args): pass
+
+class Widget:
+    def __init__(self):
+        self.access, self.refresh_token = tokens(); self.last_balance = None; self.last_updated = None
+        try:
+            cached = json.loads(CACHE.read_text())
+            self.last_balance, self.last_updated = cached.get('balance'), cached.get('updated')
+        except Exception: pass
+        self.events = queue.Queue(); self.root = tk.Tk(); self.root.title('Codex Balance'); self.root.geometry('190x82'); self.root.resizable(False, False); self.root.attributes('-topmost', True); self.root.configure(bg='#172334')
+        self.label = tk.Label(self.root, text='Balance loading...', fg='white', bg='#172334', font=('Segoe UI', 12, 'bold')); self.label.pack(expand=True, fill='both'); self.root.after(100, self.update); self.root.after(100, self.drain_events); self.root.after(INTERVAL*1000, self.tick)
+        self.root.after(150, lambda: hide_taskbar_icon(self.root))
+    def update(self):
+        def run():
+            try:
+                fresh_access, fresh_refresh = tokens()
+                if fresh_access and fresh_refresh and (fresh_access != self.access or fresh_refresh != self.refresh_token):
+                    self.access, self.refresh_token = fresh_access, fresh_refresh
+                if not self.access or not self.refresh_token: raise RuntimeError('no session')
+                try: value = get_balance(self.access)
+                except Exception:
+                    try:
+                        self.access, self.refresh_token = refresh(self.refresh_token); save(self.access, self.refresh_token); value = get_balance(self.access)
+                    except Exception:
+                        self.access, self.refresh_token = tokens()
+                        value = get_balance(self.access)
+                stamp = time.strftime('%H:%M:%S'); self.last_balance, self.last_updated = value, stamp; CACHE.write_text(json.dumps({'balance': value, 'updated': stamp})); self.events.put(('ok', f'${value:,.4f}\nUpdated {stamp}', ''))
+            except Exception as error:
+                if self.last_balance is not None:
+                    self.events.put(('error', f'${self.last_balance:,.4f}\nOffline {self.last_updated or ""}', str(error)[:240]))
+                else:
+                    self.events.put(('error', '--\nBalance unavailable', str(error)[:240]))
+        threading.Thread(target=run, daemon=True).start()
+    def drain_events(self):
+        try:
+            while True:
+                kind, text, detail = self.events.get_nowait()
+                self.label.config(text=text, fg='#51dcaf' if kind == 'ok' else '#ff8b8b')
+                if detail:
+                    (CONFIG / 'widget-error.log').write_text(time.strftime('%Y-%m-%d %H:%M:%S ') + detail, encoding='utf-8')
+        except queue.Empty: pass
+        self.root.after(100, self.drain_events)
+    def tick(self): self.update(); self.root.after(INTERVAL*1000, self.tick)
+    def run(self): self.root.mainloop()
+
+def main():
+    CONFIG.mkdir(exist_ok=True)
+    try: server = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError: return
+    threading.Thread(target=server.serve_forever, daemon=True).start(); Widget().run(); server.shutdown()
+
+if __name__ == '__main__': main()

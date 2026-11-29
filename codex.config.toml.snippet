@@ -1,0 +1,15 @@
+# 把下面这段贴进 ~/.codex/config.toml（Windows: C:\Users\<你>\.codex\config.toml）
+# 路径改成你本地实际路径；Windows 下用正斜杠或双反斜杠。
+# 字段名以你本地 Codex 版本为准（部分版本用 startup_timeout_sec / mcp_servers.xxx.env）。
+
+[mcp_servers.codex-balance]
+command = "node"
+args = ["C:/path/to/codex-balance-plugin/src/index.js"]
+startup_timeout_sec = 20
+
+[mcp_servers.codex-balance.env]
+CODEX_BALANCE_BASE_URL = "https://your-relay.example.com"
+CODEX_BALANCE_PROVIDER = "auto"
+# 二选一或都填，按你的站点要求：
+CODEX_BALANCE_ACCESS_TOKEN = "你的系统访问令牌"
+CODEX_BALANCE_API_KEY = "sk-你的密钥"
