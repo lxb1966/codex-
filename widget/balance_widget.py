@@ -12,22 +12,60 @@ HOST, PORT, INTERVAL = '127.0.0.1', 17321, 30
 
 class BLOB(ctypes.Structure):
     _fields_ = [('cbData', wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_byte))]
-crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
+crypt32 = ctypes.windll.crypt32
+kernel32 = ctypes.windll.kernel32
 user32 = ctypes.windll.user32
+
+user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowW.restype = wintypes.HWND
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetWindowRect.restype = wintypes.BOOL
+user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+user32.SetWindowPos.restype = wintypes.BOOL
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.SendMessageW.restype = ctypes.c_ssize_t
+
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
+WS_EX_DLGMODALFRAME = 0x00000001
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
+WM_SETICON = 0x0080
+ICON_SMALL, ICON_BIG = 0, 1
 
 def hide_taskbar_icon(root):
     root.update_idletasks()
     hwnd = root.winfo_id()
-    GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME = -20, 0x80, 0x40000, 0x1
     get_style = user32.GetWindowLongPtrW
     set_style = user32.SetWindowLongPtrW
     style = get_style(hwnd, GWL_EXSTYLE)
     set_style(hwnd, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME) & ~WS_EX_APPWINDOW)
-    WM_SETICON, ICON_SMALL, ICON_BIG = 0x0080, 0, 1
+    user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
     user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, 0)
     user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, 0)
-    user32.ShowWindow(hwnd, 0)
-    user32.ShowWindow(hwnd, 5)
+    root.update_idletasks()
+
+
+def find_codex_window():
+    return user32.FindWindowW(None, 'ChatGPT')
+
+
+def move_near_codex(root):
+    hwnd = find_codex_window()
+    if not hwnd:
+        return
+    rect = wintypes.RECT()
+    if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        width, height = root.winfo_width(), root.winfo_height()
+        root.geometry(f'+{max(0, rect.right - width - 24)}+{max(0, rect.top + 72)}')
 
 def protect(value):
     raw = value.encode(); buf = ctypes.create_string_buffer(raw)
@@ -100,9 +138,15 @@ class Widget:
             cached = json.loads(CACHE.read_text())
             self.last_balance, self.last_updated = cached.get('balance'), cached.get('updated')
         except Exception: pass
-        self.events = queue.Queue(); self.root = tk.Tk(); self.root.title('Codex Balance'); self.root.geometry('190x82'); self.root.resizable(False, False); self.root.attributes('-topmost', True); self.root.configure(bg='#172334')
+        self.events = queue.Queue(); self.root = tk.Tk(); self.root.overrideredirect(True); self.root.geometry('190x62'); self.root.resizable(False, False); self.root.attributes('-topmost', True); self.root.configure(bg='#172334')
         self.label = tk.Label(self.root, text='Balance loading...', fg='white', bg='#172334', font=('Segoe UI', 12, 'bold')); self.label.pack(expand=True, fill='both'); self.root.after(100, self.update); self.root.after(100, self.drain_events); self.root.after(INTERVAL*1000, self.tick)
-        self.root.after(150, lambda: hide_taskbar_icon(self.root))
+        self.root.after(150, lambda: (hide_taskbar_icon(self.root), move_near_codex(self.root)))
+        self.root.after(1000, self.follow_codex)
+        self.root.bind('<Button-3>', self.show_menu)
+        self.menu = tk.Menu(self.root, tearoff=False)
+        self.menu.add_command(label='Refresh', command=self.update)
+        self.menu.add_separator()
+        self.menu.add_command(label='Exit', command=self.root.destroy)
     def update(self):
         def run():
             try:
@@ -134,10 +178,18 @@ class Widget:
         except queue.Empty: pass
         self.root.after(100, self.drain_events)
     def tick(self): self.update(); self.root.after(INTERVAL*1000, self.tick)
+    def follow_codex(self):
+        move_near_codex(self.root)
+        self.root.after(1000, self.follow_codex)
+    def show_menu(self, event):
+        self.menu.tk_popup(event.x_root, event.y_root)
     def run(self): self.root.mainloop()
 
 def main():
     CONFIG.mkdir(exist_ok=True)
+    mutex = kernel32.CreateMutexW(None, False, 'Local\\CodexBalanceWidget')
+    if not mutex or kernel32.GetLastError() == 183:
+        return
     try: server = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError: return
     threading.Thread(target=server.serve_forever, daemon=True).start(); Widget().run(); server.shutdown()
