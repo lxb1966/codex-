@@ -138,10 +138,17 @@ class Widget:
             cached = json.loads(CACHE.read_text())
             self.last_balance, self.last_updated = cached.get('balance'), cached.get('updated')
         except Exception: pass
+        self.follow_ms = 80
+        self.offset_x, self.offset_y = -24, 72
+        self.drag_state = None
+        self.last_position = None
         self.events = queue.Queue(); self.root = tk.Tk(); self.root.overrideredirect(True); self.root.geometry('190x62'); self.root.resizable(False, False); self.root.attributes('-topmost', True); self.root.configure(bg='#172334')
         self.label = tk.Label(self.root, text='Balance loading...', fg='white', bg='#172334', font=('Segoe UI', 12, 'bold')); self.label.pack(expand=True, fill='both'); self.root.after(100, self.update); self.root.after(100, self.drain_events); self.root.after(INTERVAL*1000, self.tick)
         self.root.after(150, lambda: (hide_taskbar_icon(self.root), move_near_codex(self.root)))
-        self.root.after(1000, self.follow_codex)
+        self.root.after(self.follow_ms, self.follow_codex)
+        self.root.bind('<ButtonPress-1>', self.begin_drag)
+        self.root.bind('<B1-Motion>', self.drag)
+        self.root.bind('<ButtonRelease-1>', self.end_drag)
         self.root.bind('<Button-3>', self.show_menu)
         self.menu = tk.Menu(self.root, tearoff=False)
         self.menu.add_command(label='Refresh', command=self.update)
@@ -178,9 +185,45 @@ class Widget:
         except queue.Empty: pass
         self.root.after(100, self.drain_events)
     def tick(self): self.update(); self.root.after(INTERVAL*1000, self.tick)
+    def begin_drag(self, event):
+        self.drag_state = (event.x_root, event.y_root, self.root.winfo_x(), self.root.winfo_y())
+
+    def drag(self, event):
+        if not self.drag_state:
+            return
+        start_x, start_y, window_x, window_y = self.drag_state
+        x = window_x + event.x_root - start_x
+        y = window_y + event.y_root - start_y
+        self.root.geometry(f'+{x}+{y}')
+        self.last_position = (x, y)
+        self.remember_offset(x, y)
+
+    def end_drag(self, _event):
+        self.drag_state = None
+
+    def remember_offset(self, x, y):
+        hwnd = find_codex_window()
+        if not hwnd:
+            return
+        rect = wintypes.RECT()
+        if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            self.root.update_idletasks()
+            self.offset_x = x - (rect.right - self.root.winfo_width())
+            self.offset_y = y - rect.top
+
     def follow_codex(self):
-        move_near_codex(self.root)
-        self.root.after(1000, self.follow_codex)
+        if not self.drag_state:
+            hwnd = find_codex_window()
+            if hwnd:
+                rect = wintypes.RECT()
+                if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    self.root.update_idletasks()
+                    x = rect.right - self.root.winfo_width() + self.offset_x
+                    y = rect.top + self.offset_y
+                    if self.last_position != (x, y):
+                        self.root.geometry(f'+{max(0, x)}+{max(0, y)}')
+                        self.last_position = (x, y)
+        self.root.after(self.follow_ms, self.follow_codex)
     def show_menu(self, event):
         self.menu.tk_popup(event.x_root, event.y_root)
     def run(self): self.root.mainloop()
