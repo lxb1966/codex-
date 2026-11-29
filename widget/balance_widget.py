@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / 'config'
 SESSION = CONFIG / 'session.dpapi.json'
 CACHE = CONFIG / 'balance-cache.json'
+POSITION = CONFIG / 'widget-position.json'
 HOST, PORT, INTERVAL = '127.0.0.1', 17321, 30
 
 class BLOB(ctypes.Structure):
@@ -66,6 +67,19 @@ def move_near_codex(root):
     if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         width, height = root.winfo_width(), root.winfo_height()
         root.geometry(f'+{max(0, rect.right - width - 24)}+{max(0, rect.top + 72)}')
+
+def read_position():
+    try:
+        value = json.loads(POSITION.read_text())
+        return int(value['x']), int(value['y'])
+    except Exception:
+        return None
+
+def save_position(x, y):
+    CONFIG.mkdir(exist_ok=True)
+    tmp = POSITION.with_suffix('.tmp')
+    tmp.write_text(json.dumps({'x': int(x), 'y': int(y)}), encoding='utf-8')
+    os.replace(tmp, POSITION)
 
 def protect(value):
     raw = value.encode(); buf = ctypes.create_string_buffer(raw)
@@ -138,20 +152,18 @@ class Widget:
             cached = json.loads(CACHE.read_text())
             self.last_balance, self.last_updated = cached.get('balance'), cached.get('updated')
         except Exception: pass
-        self.follow_ms = 80
-        self.offset_x, self.offset_y = -24, 72
         self.drag_state = None
         self.last_position = None
         self.events = queue.Queue(); self.root = tk.Tk(); self.root.overrideredirect(True); self.root.geometry('190x62'); self.root.resizable(False, False); self.root.attributes('-topmost', True); self.root.configure(bg='#172334')
         self.label = tk.Label(self.root, text='Balance loading...', fg='white', bg='#172334', font=('Segoe UI', 12, 'bold')); self.label.pack(expand=True, fill='both'); self.root.after(100, self.update); self.root.after(100, self.drain_events); self.root.after(INTERVAL*1000, self.tick)
-        self.root.after(150, lambda: (hide_taskbar_icon(self.root), move_near_codex(self.root)))
-        self.root.after(self.follow_ms, self.follow_codex)
+        self.root.after(150, self.place_initial)
         self.root.bind('<ButtonPress-1>', self.begin_drag)
         self.root.bind('<B1-Motion>', self.drag)
         self.root.bind('<ButtonRelease-1>', self.end_drag)
         self.root.bind('<Button-3>', self.show_menu)
         self.menu = tk.Menu(self.root, tearoff=False)
         self.menu.add_command(label='Refresh', command=self.update)
+        self.menu.add_command(label='Reset position', command=self.reset_position)
         self.menu.add_separator()
         self.menu.add_command(label='Exit', command=self.root.destroy)
     def update(self):
@@ -196,34 +208,29 @@ class Widget:
         y = window_y + event.y_root - start_y
         self.root.geometry(f'+{x}+{y}')
         self.last_position = (x, y)
-        self.remember_offset(x, y)
+        save_position(x, y)
 
     def end_drag(self, _event):
         self.drag_state = None
 
-    def remember_offset(self, x, y):
-        hwnd = find_codex_window()
-        if not hwnd:
-            return
-        rect = wintypes.RECT()
-        if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+    def place_initial(self):
+        position = read_position()
+        if position:
+            x, y = position
+            self.root.geometry(f'+{x}+{y}')
+            self.last_position = (x, y)
+        else:
+            move_near_codex(self.root)
             self.root.update_idletasks()
-            self.offset_x = x - (rect.right - self.root.winfo_width())
-            self.offset_y = y - rect.top
+            save_position(self.root.winfo_x(), self.root.winfo_y())
+            self.last_position = (self.root.winfo_x(), self.root.winfo_y())
+        hide_taskbar_icon(self.root)
 
-    def follow_codex(self):
-        if not self.drag_state:
-            hwnd = find_codex_window()
-            if hwnd:
-                rect = wintypes.RECT()
-                if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                    self.root.update_idletasks()
-                    x = rect.right - self.root.winfo_width() + self.offset_x
-                    y = rect.top + self.offset_y
-                    if self.last_position != (x, y):
-                        self.root.geometry(f'+{max(0, x)}+{max(0, y)}')
-                        self.last_position = (x, y)
-        self.root.after(self.follow_ms, self.follow_codex)
+    def reset_position(self):
+        move_near_codex(self.root)
+        self.root.update_idletasks()
+        save_position(self.root.winfo_x(), self.root.winfo_y())
+        self.last_position = (self.root.winfo_x(), self.root.winfo_y())
     def show_menu(self, event):
         self.menu.tk_popup(event.x_root, event.y_root)
     def run(self): self.root.mainloop()
