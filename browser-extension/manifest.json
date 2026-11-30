@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Codex Balance Sync",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Sync apiclaude.cc login session to the local Codex balance widget.",
   "permissions": ["storage"],
   "host_permissions": ["https://apiclaude.cc/*", "http://127.0.0.1:17321/*"],
